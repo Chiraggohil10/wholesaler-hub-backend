@@ -3,6 +3,20 @@ import { upgradeSettings } from "./content.js";
 export const settings = localizedSeed(
   upgradeSettings({
     logo: "",
+    presentation: {
+      primary: "#183C48",
+      accent: "#B56C46",
+      surface: "#F6F5F1",
+      showHero: true,
+      showAnnouncement: true,
+      showBranchBar: true,
+      showAbout: true,
+      showPriceList: true,
+      showWishlist: true,
+      showBillPdf: true,
+      orderMode: "whatsapp",
+      defaultLanguage: "gu",
+    },
     catalogueLabel: "Catalogue",
     studioLabel: "Our studio",
     branchesLabel: "Branches",

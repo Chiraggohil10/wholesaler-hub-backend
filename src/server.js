@@ -23,6 +23,7 @@ import {
 import { admin, authRoutes, identity } from "./auth.js";
 import { schemas, checkout, id, count } from "./validation.js";
 import { quote, pdf, whatsapp, priceList } from "./bill.js";
+import { canTransition, stockDirection } from "./order-status.js";
 import { normalizeProduct } from "./product-options.js";
 
 if ((process.env.ADMIN_PASSWORD || "").length < 12)
@@ -67,11 +68,27 @@ app.get("/api/catalog", async (req, res) => {
     list("branches"),
     db.collection("products").find({ active: true }, { projection }).toArray(),
   ]);
+  const visibleCategories = categories.filter((c) => c.active !== false);
   res.json({
-    settings,
-    categories,
+    settings: {
+      ...settings,
+      sections: settings.sections
+        .filter((s) => s.enabled !== false)
+        .map((s) => ({
+          ...s,
+          cards: (s.cards || [])
+            .filter((c) => c.enabled !== false)
+            .map((c) =>
+              s.showPrices === false ? (({ price, ...rest }) => rest)(c) : c,
+            ),
+        })),
+      links: settings.links.filter((l) => l.enabled !== false),
+    },
+    categories: visibleCategories,
     branches,
-    products: products.map(normalizeProduct),
+    products: products
+      .filter((p) => visibleCategories.some((c) => c.id === p.categoryId))
+      .map(normalizeProduct),
   });
 });
 app.get(
@@ -83,9 +100,15 @@ app.get(
       list("products"),
       list("categories"),
     ]);
+    if (site.presentation?.showPriceList === false)
+      fail(404, "Price list is unavailable.");
     priceList(
       site,
-      products.filter((p) => p.active),
+      products.filter(
+        (p) =>
+          p.active &&
+          categories.some((c) => c.id === p.categoryId && c.active !== false),
+      ),
       categories,
       res,
     );
@@ -100,59 +123,77 @@ app.use(
   }),
 );
 app.use("/api/checkout", (req, res, next) => {
-  if (req.headers.authorization && !req.customer)
-    fail(
-      401,
-      "Your session has expired. Sign in again or continue as a guest.",
-    );
+  if (!req.customer) fail(401, "Sign in before placing an order.");
   next();
 });
 app.post("/api/checkout/quote", async (req, res) =>
   res.json(await quote(checkout.parse(req.body), req.customer)),
 );
-app.post("/api/checkout/pdf", async (req, res) =>
-  pdf(await quote(checkout.parse(req.body), req.customer), res),
-);
-app.post("/api/checkout/whatsapp", async (req, res) => {
-  const input = checkout.parse(req.body),
-    key = z.uuid().parse(req.body.requestId);
-  const owner = req.customer?.id || "guest",
-    fingerprint = createHash("sha256")
-      .update(JSON.stringify(input))
-      .digest("hex");
-  let order = await db
-    .collection("orders")
-    .findOne({ id: key }, { projection });
-  if (!order) {
-    const q = await quote(input, req.customer);
-    order = await db.collection("orders").findOneAndUpdate(
-      { id: key },
-      {
-        $setOnInsert: {
-          id: key,
-          owner,
-          fingerprint,
-          status: "Requested",
-          time: new Date(),
-          bill: q,
-        },
-      },
-      { upsert: true, returnDocument: "after", projection },
-    );
-  }
-  if (order.owner !== owner || order.fingerprint !== fingerprint)
-    fail(409, "Start a new order request.");
-  const message = whatsapp(order.bill);
-  res.json({
-    id: order.id,
-    message,
-    url:
-      "https://wa.me/" +
-      order.bill.branch.whatsapp +
-      "?text=" +
-      encodeURIComponent(message),
-  });
+app.post("/api/checkout/pdf", async (req, res) => {
+  const site = await get("settings", "site");
+  if (site.presentation?.showBillPdf === false)
+    fail(404, "Bill PDF is unavailable.");
+  pdf(await quote(checkout.parse(req.body), req.customer), res);
 });
+app.post(
+  ["/api/checkout/whatsapp", "/api/checkout/order"],
+  async (req, res) => {
+    const input = checkout.parse(req.body),
+      key = z.uuid().parse(req.body.requestId);
+    const channel = req.path.endsWith("/whatsapp") ? "whatsapp" : "website";
+    const site = await get("settings", "site");
+    const mode = site.presentation?.orderMode || "whatsapp";
+    if (mode !== "both" && mode !== channel)
+      fail(409, "This order method is unavailable.");
+    const owner = req.customer.id,
+      fingerprint = createHash("sha256")
+        .update(JSON.stringify([channel, input]))
+        .digest("hex");
+    let order = await db
+      .collection("orders")
+      .findOne({ id: key }, { projection });
+    if (!order) {
+      const q = await quote(input, req.customer);
+      order = await db.collection("orders").findOneAndUpdate(
+        { id: key },
+        {
+          $setOnInsert: {
+            id: key,
+            owner,
+            channel,
+            customer: {
+              name: req.customer.name,
+              email: req.customer.email,
+              phone: req.customer.phone || "",
+              company: req.customer.company || "",
+            },
+            fingerprint,
+            status: "Requested",
+            statusHistory: [{ status: "Requested", time: new Date() }],
+            time: new Date(),
+            bill: q,
+          },
+        },
+        { upsert: true, returnDocument: "after", projection },
+      );
+    }
+    if (order.owner !== owner || order.fingerprint !== fingerprint)
+      fail(409, "Start a new order request.");
+    const message = whatsapp(order.bill);
+    res.json({
+      id: order.id,
+      status: order.status,
+      message,
+      url:
+        channel === "whatsapp"
+          ? "https://wa.me/" +
+            order.bill.branch.whatsapp +
+            "?text=" +
+            encodeURIComponent(message)
+          : null,
+    });
+  },
+);
 app.get("/api/me/orders", async (req, res) => {
   if (!req.customer) fail(401, "Please sign in.");
   res.json(
@@ -163,6 +204,31 @@ app.get("/api/me/orders", async (req, res) => {
       .limit(200)
       .toArray(),
   );
+});
+app.get("/api/me/orders/:id/pdf", async (req, res) => {
+  if (!req.customer) fail(401, "Please sign in.");
+  const site = await get("settings", "site");
+  if (site.presentation?.showBillPdf === false)
+    fail(404, "Bill PDF is unavailable.");
+  const order = await db
+    .collection("orders")
+    .findOne({ id: req.params.id, owner: req.customer.id }, { projection });
+  if (!order) fail(404, "Order not found.");
+  pdf(order.bill, res);
+});
+app.get("/api/me/orders/:id/whatsapp", async (req, res) => {
+  if (!req.customer) fail(401, "Please sign in.");
+  const order = await db
+    .collection("orders")
+    .findOne({ id: req.params.id, owner: req.customer.id }, { projection });
+  if (!order || order.channel === "website") fail(404, "Order not found.");
+  res.json({
+    url:
+      "https://wa.me/" +
+      order.bill.branch.whatsapp +
+      "?text=" +
+      encodeURIComponent(whatsapp(order.bill)),
+  });
 });
 app.use("/api/admin", admin);
 app.get("/api/admin/state", async (req, res) => {
@@ -195,7 +261,17 @@ app.get("/api/admin/state", async (req, res) => {
       .collection("customers")
       .find(
         {},
-        { projection: { _id: 0, id: 1, name: 1, email: 1, balance: 1 } },
+        {
+          projection: {
+            _id: 0,
+            id: 1,
+            name: 1,
+            email: 1,
+            phone: 1,
+            company: 1,
+            balance: 1,
+          },
+        },
       )
       .sort({ name: 1 })
       .toArray(),
@@ -254,6 +330,7 @@ app.put("/api/admin/records/:kind/:id", async (req, res) => {
   const value = schemas[kind].parse(req.body),
     expected = z.number().int().positive().optional().parse(req.body.revision);
   if (kind === "products") await validateImages(value.images);
+  if (kind === "categories" && value.image) await validateImages([value.image]);
   if (kind === "settings")
     await validateImages([value.heroImage, value.logo].filter(Boolean));
   const result = await transaction(async (session) => {
@@ -332,37 +409,47 @@ app.post("/api/admin/stock", async (req, res) => {
   res.sendStatus(204);
 });
 app.put("/api/admin/orders/:id", async (req, res) => {
-  const status = z.enum(["Confirmed", "Cancelled"]).parse(req.body.status);
+  const status = z
+    .enum(["Confirmed", "Ready for pickup", "Completed", "Cancelled"])
+    .parse(req.body.status);
   await transaction(async (session) => {
     const o = await db
       .collection("orders")
       .findOne({ id: req.params.id }, { session });
     if (!o) fail(404, "Order not found.");
     if (o.status === status) return;
-    if (o.status !== "Requested") fail(409, "Order already processed.");
-    if (status === "Confirmed")
+    if (!canTransition(o.status, status))
+      fail(409, "Invalid order status transition.");
+    const direction = stockDirection(o.status, status);
+    if (direction)
       for (const line of o.bill.lines) {
         const p = await get("products", line.productId, session),
           v = p?.variants.find((x) => x.id === line.variantId);
-        if (!p?.active || !v || v.stock < line.qty)
-          fail(409, "Insufficient stock for " + line.name + ".");
-        v.stock -= line.qty;
+        if (
+          !p ||
+          !v ||
+          (direction < 0 && (!p.active || v.stock < line.qty)) ||
+          v.stock + direction * line.qty > 1000000
+        )
+          fail(409, "Stock adjustment unavailable for " + line.name + ".");
+        v.stock += direction * line.qty;
         await put("products", p.id, p, p.revision, session);
         await logMovement(
           p,
           v,
-          -line.qty,
-          "Order " + o.id.slice(0, 8),
+          direction * line.qty,
+          (direction < 0 ? "Order " : "Cancellation ") + o.id.slice(0, 8),
           session,
         );
       }
-    await db
-      .collection("orders")
-      .updateOne(
-        { id: o.id, status: "Requested" },
-        { $set: { status } },
-        { session },
-      );
+    await db.collection("orders").updateOne(
+      { id: o.id, status: o.status },
+      {
+        $set: { status, updatedAt: new Date() },
+        $push: { statusHistory: { status, time: new Date() } },
+      },
+      { session },
+    );
   });
   res.sendStatus(204);
 });

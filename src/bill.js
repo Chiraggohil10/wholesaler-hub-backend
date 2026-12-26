@@ -16,11 +16,22 @@ export async function quote(input, customer, session) {
   for (const row of grouped.values()) {
     const p = await get("products", row.productId, session),
       v = p?.variants.find((v) => v.id === row.variantId);
-    if (!p?.active || !v || v.stock < row.qty)
+    const category = p ? await get("categories", p.categoryId, session) : null;
+    if (
+      !p?.active ||
+      category?.active === false ||
+      !category ||
+      !v ||
+      v.stock < row.qty
+    )
       fail(
         409,
         "Stock changed for " + (p?.name || "a product") + ". Update your bag.",
       );
+    const minimum = p.minimumQuantity || 1,
+      step = p.quantityStep || 1;
+    if (row.qty < minimum || (row.qty - minimum) % step !== 0)
+      fail(400, "Quantity does not match the minimum or pack size.");
     const rate = Math.round(v.price * 100);
     lines.push({
       ...row,

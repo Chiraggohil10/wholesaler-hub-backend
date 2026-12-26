@@ -44,6 +44,21 @@ const variant = z.object({
     ),
   stock: count,
 });
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+export const presentationSchema = z.object({
+  primary: color,
+  accent: color,
+  surface: color,
+  showHero: z.boolean(),
+  showAnnouncement: z.boolean(),
+  showBranchBar: z.boolean(),
+  showAbout: z.boolean(),
+  showPriceList: z.boolean(),
+  showWishlist: z.boolean(),
+  showBillPdf: z.boolean(),
+  orderMode: z.enum(["whatsapp", "website", "both"]),
+  defaultLanguage: z.enum(["gu", "en", "hi"]),
+});
 export const schemas = {
   products: z
     .object({
@@ -64,6 +79,8 @@ export const schemas = {
       images: z.array(image).min(1).max(8),
       video: url,
       active: z.boolean(),
+      minimumQuantity: z.number().int().min(1).max(10000).optional(),
+      quantityStep: z.number().int().min(1).max(10000).optional(),
       variants: z.array(variant).min(1).max(300),
     })
     .superRefine((p, ctx) => {
@@ -109,7 +126,12 @@ export const schemas = {
         add("Product information field names must be unique.");
     })
     .transform(normalizeProduct),
-  categories: z.object({ name: short, translations }),
+  categories: z.object({
+    name: short,
+    translations,
+    active: z.boolean().optional(),
+    image: z.union([image, z.literal("")]).optional(),
+  }),
   branches: z.object({
     name: short,
     translations,
@@ -127,6 +149,7 @@ export const schemas = {
     map: url,
   }),
   settings: z.object({
+    presentation: presentationSchema.optional(),
     translations,
     contentVersion: z.literal(2).optional(),
     logo: z.union([image, z.literal("")]),
@@ -152,11 +175,16 @@ export const schemas = {
       .array(
         z.object({
           key: id.optional(),
+          enabled: z.boolean().optional(),
+          showInHome: z.boolean().optional(),
+          showInNav: z.boolean().optional(),
+          showPrices: z.boolean().optional(),
           title: short,
           body: paragraph,
           cards: z
             .array(
               z.object({
+                enabled: z.boolean().optional(),
                 title: short,
                 body: paragraph,
                 items: z.array(paragraph).max(30).optional(),
@@ -170,7 +198,13 @@ export const schemas = {
       )
       .max(60),
     links: z
-      .array(z.object({ label: short, url: url.refine(Boolean) }))
+      .array(
+        z.object({
+          label: short,
+          url: url.refine(Boolean),
+          enabled: z.boolean().optional(),
+        }),
+      )
       .max(60),
   }),
 };

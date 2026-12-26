@@ -23,17 +23,22 @@ const login = z.object({
   password: z.string().min(8).max(160),
 });
 export const safeCustomer = (c) =>
-  c && { id: c.id, name: c.name, email: c.email, balance: c.balance };
+  c && {
+    id: c.id,
+    name: c.name,
+    email: c.email,
+    phone: c.phone || "",
+    company: c.company || "",
+    balance: c.balance,
+  };
 async function session(role, subject) {
   const token = randomBytes(32).toString("hex");
-  await db
-    .collection("sessions")
-    .insertOne({
-      _id: sha(token),
-      role,
-      subject,
-      expires: new Date(Date.now() + 12 * 60 * 60 * 1000),
-    });
+  await db.collection("sessions").insertOne({
+    _id: sha(token),
+    role,
+    subject,
+    expires: new Date(Date.now() + 12 * 60 * 60 * 1000),
+  });
   return token;
 }
 export async function identity(req, res, next) {
@@ -70,24 +75,28 @@ export function authRoutes(app) {
     res.json({ token: await session("admin", "admin") });
   });
   app.post("/api/auth/register", guard, async (req, res) => {
-    const { name, email, password } = login
-      .extend({ name: z.string().trim().min(1).max(120) })
+    const { name, email, password, phone, company } = login
+      .extend({
+        name: z.string().trim().min(1).max(120),
+        phone: z.string().trim().max(25).optional(),
+        company: z.string().trim().max(120).optional(),
+      })
       .parse(req.body);
     const salt = randomBytes(16).toString("hex"),
       c = {
         id: randomUUID(),
         email,
         name,
+        phone: phone || "",
+        company: company || "",
         balance: 0,
         hash: salt + ":" + (await digest(password, salt)),
       };
     await db.collection("customers").insertOne({ ...c });
-    res
-      .status(201)
-      .json({
-        token: await session("customer", c.id),
-        customer: safeCustomer(c),
-      });
+    res.status(201).json({
+      token: await session("customer", c.id),
+      customer: safeCustomer(c),
+    });
   });
   app.post("/api/auth/login", guard, async (req, res) => {
     const { email, password } = login.parse(req.body),
