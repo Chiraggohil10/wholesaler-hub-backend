@@ -209,3 +209,50 @@ export function pdf(q, res) {
   line(p.end);
   doc.end();
 }
+
+export function priceList(site, products, categories, res) {
+  const doc = new PDFDocument({ size: "A4", margin: 38, bufferPages: true });
+  res.set({
+    "Content-Type": "application/pdf",
+    "Content-Disposition": 'attachment; filename="wholesale-price-list.pdf"',
+  });
+  doc.pipe(res);
+  doc.fontSize(23).fillColor("#7a1f2e").text(site.name);
+  doc.fontSize(15).fillColor("#0d4d5c").text("Wholesale price list");
+  doc
+    .fontSize(10)
+    .fillColor("#555")
+    .text(
+      "Rates in INR per piece. Availability and final order are subject to branch confirmation.",
+    );
+  doc.moveDown();
+  for (const product of products) {
+    if (doc.y > 680) doc.addPage();
+    doc
+      .fontSize(13)
+      .fillColor("#7a1f2e")
+      .text(product.name + "  •  " + product.sku);
+    doc
+      .fontSize(10)
+      .fillColor("#555")
+      .text(categories.find((c) => c.id === product.categoryId)?.name || "");
+    for (const v of product.variants) {
+      const options = optionDetails(product, v)
+        .map((o) => o.label + ": " + o.value)
+        .join(" / ");
+      doc
+        .fontSize(10)
+        .fillColor("#222")
+        .text(
+          (options ? options + "  |  " : "") +
+            "INR " +
+            v.price +
+            "  |  " +
+            (v.stock ? "In stock" : "Out of stock"),
+        );
+    }
+    doc.moveDown(0.5);
+  }
+  if (!products.length) doc.fontSize(12).text("No active products.");
+  doc.end();
+}

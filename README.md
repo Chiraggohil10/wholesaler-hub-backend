@@ -31,3 +31,6 @@ Seed photographs live in `media/`. New admin uploads are decoded, resized and sa
 ## Tests
 
 Run `npm test` for bill formatting, amounts and PDF pagination regression checks.
+
+### Multilingual content (v2)
+Gujarati and Hindi translations are stored with the canonical English source as arrays of `{source,text}` on product, category, branch and site records. The catalogue exposes translations and structured content cards. Existing database setup performs an additive content upgrade once without replacing products or stock. Existing custom content and links are kept. `GET /api/catalog/price-list` returns the current active product rate PDF; WhatsApp and label bill format remain canonical English. Reference review values are snapshots, not live ratings. Contact enquiries use the selected branch's WhatsApp, and no external account credentials are collected.

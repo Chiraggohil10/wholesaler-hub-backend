@@ -16,6 +16,16 @@ const url = z
 const image = z.string().regex(/^\/media\/[a-zA-Z0-9_-]+\.webp$/);
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
 export const count = z.number().int().min(0).max(1000000);
+const translations = z
+  .object({
+    gu: z
+      .array(z.object({ source: paragraph.min(1), text: paragraph.min(1) }))
+      .max(1500),
+    hi: z
+      .array(z.object({ source: paragraph.min(1), text: paragraph.min(1) }))
+      .max(1500),
+  })
+  .optional();
 const variant = z.object({
   id,
   size: z.string().trim().max(120).optional(),
@@ -37,6 +47,7 @@ const variant = z.object({
 export const schemas = {
   products: z
     .object({
+      translations,
       name: short,
       sku: short,
       categoryId: id,
@@ -98,10 +109,14 @@ export const schemas = {
         add("Product information field names must be unique.");
     })
     .transform(normalizeProduct),
-  categories: z.object({ name: short }),
+  categories: z.object({ name: short, translations }),
   branches: z.object({
     name: short,
-    address: short,
+    translations,
+    address: paragraph.min(1),
+    designation: z.string().trim().max(120).optional(),
+    rating: z.number().min(0).max(5).optional(),
+    reviewCount: count.optional(),
     hours: short,
     whatsapp: z
       .string()
@@ -112,6 +127,8 @@ export const schemas = {
     map: url,
   }),
   settings: z.object({
+    translations,
+    contentVersion: z.literal(2).optional(),
     logo: z.union([image, z.literal("")]),
     catalogueLabel: short,
     studioLabel: short,
@@ -131,7 +148,27 @@ export const schemas = {
     aboutTitle: short,
     about: paragraph,
     footer: short,
-    sections: z.array(z.object({ title: short, body: paragraph })).max(60),
+    sections: z
+      .array(
+        z.object({
+          key: id.optional(),
+          title: short,
+          body: paragraph,
+          cards: z
+            .array(
+              z.object({
+                title: short,
+                body: paragraph,
+                items: z.array(paragraph).max(30).optional(),
+                price: z.number().nonnegative().max(1000000).optional(),
+                url: url.optional(),
+              }),
+            )
+            .max(40)
+            .optional(),
+        }),
+      )
+      .max(60),
     links: z
       .array(z.object({ label: short, url: url.refine(Boolean) }))
       .max(60),

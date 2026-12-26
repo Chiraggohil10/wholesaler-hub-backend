@@ -1,5 +1,7 @@
 import { MongoClient } from "mongodb";
 import { settings, categories, branches, products } from "./seed.js";
+import { localizedSeed } from "./seed-translations.js";
+import { upgradeSettings } from "./content.js";
 import { normalizeProduct, optionDetails } from "./product-options.js";
 
 const client = new MongoClient(
@@ -91,6 +93,64 @@ export async function connect() {
       );
     }
     await db.collection("setup").insertOne({ _id: "initial" }, { session });
+  });
+  await transaction(async (session) => {
+    const site = await get("settings", "site", session);
+    if (site && site.contentVersion !== 2) {
+      const next = localizedSeed(upgradeSettings(site));
+      // Preserve any edited legacy content, not the superseded stock templates.
+      for (const legacy of site.sections || []) {
+        const defaultBodies = [
+          "Explore briefs, bralettes, sports styles and shapewear. Each product lists its available sizes, colours and wholesale price.",
+          "Need help preparing a marketplace listing? Contact a branch for catalogue and listing support.",
+          "Build a mixed order for your shop or online catalogue and send your requirements directly to the team.",
+          "Size labels vary by style. Check the size and rate table on the product page before ordering.",
+          "Add your sizes and colours to the bag. Choose a branch, then send the bill on WhatsApp. The branch will confirm availability and payment.",
+          "Your selected branch will confirm delivery options, charges and exchange arrangements before accepting your order.",
+          "Order details are used to prepare the bill and coordinate your order with the selected branch.",
+          "All prices are in Indian rupees. A WhatsApp order request is subject to branch confirmation.",
+        ];
+        if (
+          !legacy.key &&
+          !defaultBodies.includes(legacy.body) &&
+          !next.sections.some(
+            (x) => x.title === legacy.title && x.body === legacy.body,
+          )
+        )
+          next.sections.push({
+            ...legacy,
+            key: "legacy-" + next.sections.length,
+          });
+      }
+      await put("settings", "site", next, site.revision, session);
+      for (const kind of ["categories", "branches", "products"]) {
+        for (const r of await list(kind, session)) {
+          const copy = { ...r };
+          if (kind === "branches") {
+            const legacy = {
+              yogi: "The Palladium Mall, Nana Varachha, Surat",
+              kat: "Madhav Square Complex, Ved Road, Katargam, Surat",
+            };
+            if (legacy[r.id] === r.address) {
+              const b = branches.find((b) => b.id === r.id);
+              copy.address = b.address;
+              copy.designation = b.designation;
+              copy.rating = b.rating;
+              copy.reviewCount = b.reviewCount;
+              if (r.map?.startsWith("https://www.google.com/maps/search/"))
+                copy.map = b.map;
+            }
+          }
+          const next = localizedSeed(copy);
+          if (
+            JSON.stringify(r.translations) !==
+              JSON.stringify(next.translations) ||
+            r.address !== next.address
+          )
+            await put(kind, r.id, next, r.revision, session);
+        }
+      }
+    }
   });
 }
 export const close = () => client.close();

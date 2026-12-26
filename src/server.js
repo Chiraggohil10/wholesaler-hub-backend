@@ -22,7 +22,7 @@ import {
 } from "./store.js";
 import { admin, authRoutes, identity } from "./auth.js";
 import { schemas, checkout, id, count } from "./validation.js";
-import { quote, pdf, whatsapp } from "./bill.js";
+import { quote, pdf, whatsapp, priceList } from "./bill.js";
 import { normalizeProduct } from "./product-options.js";
 
 if ((process.env.ADMIN_PASSWORD || "").length < 12)
@@ -74,6 +74,23 @@ app.get("/api/catalog", async (req, res) => {
     products: products.map(normalizeProduct),
   });
 });
+app.get(
+  "/api/catalog/price-list",
+  rateLimit({ windowMs: 60000, limit: 20 }),
+  async (req, res) => {
+    const [site, products, categories] = await Promise.all([
+      get("settings", "site"),
+      list("products"),
+      list("categories"),
+    ]);
+    priceList(
+      site,
+      products.filter((p) => p.active),
+      categories,
+      res,
+    );
+  },
+);
 app.use(
   "/api/checkout",
   rateLimit({
