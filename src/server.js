@@ -23,6 +23,7 @@ import {
 import { admin, authRoutes, identity } from "./auth.js";
 import { schemas, checkout, id, count } from "./validation.js";
 import { quote, pdf, whatsapp } from "./bill.js";
+import { normalizeProduct } from "./product-options.js";
 
 if ((process.env.ADMIN_PASSWORD || "").length < 12)
   throw Error("Set ADMIN_PASSWORD to at least 12 characters.");
@@ -66,7 +67,12 @@ app.get("/api/catalog", async (req, res) => {
     list("branches"),
     db.collection("products").find({ active: true }, { projection }).toArray(),
   ]);
-  res.json({ settings, categories, branches, products });
+  res.json({
+    settings,
+    categories,
+    branches,
+    products: products.map(normalizeProduct),
+  });
 });
 app.use(
   "/api/checkout",

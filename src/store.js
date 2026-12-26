@@ -1,5 +1,6 @@
 import { MongoClient } from "mongodb";
 import { settings, categories, branches, products } from "./seed.js";
+import { normalizeProduct, optionDetails } from "./product-options.js";
 
 const client = new MongoClient(
   process.env.MONGODB_URI ||
@@ -14,10 +15,19 @@ export function fail(status, message) {
   err.status = status;
   throw err;
 }
-export const list = (kind, session) =>
-  db.collection(kind).find({}, { projection, session }).toArray();
-export const get = (kind, id, session) =>
-  db.collection(kind).findOne({ id }, { projection, session });
+export async function list(kind, session) {
+  const records = await db
+    .collection(kind)
+    .find({}, { projection, session })
+    .toArray();
+  return kind === "products" ? records.map(normalizeProduct) : records;
+}
+export async function get(kind, id, session) {
+  const record = await db
+    .collection(kind)
+    .findOne({ id }, { projection, session });
+  return kind === "products" && record ? normalizeProduct(record) : record;
+}
 export async function transaction(fn) {
   const session = client.startSession();
   try {
@@ -41,20 +51,19 @@ export async function put(kind, id, value, expected, session) {
   return record;
 }
 export async function logMovement(product, variant, delta, reason, session) {
-  await db
-    .collection("movements")
-    .insertOne(
-      {
-        time: new Date(),
-        product: product.name,
-        size: variant.size,
-        colour: variant.colour,
-        delta,
-        stock: variant.stock,
-        reason,
-      },
-      { session },
-    );
+  await db.collection("movements").insertOne(
+    {
+      time: new Date(),
+      product: product.name,
+      size: variant.size,
+      colour: variant.colour,
+      optionDetails: optionDetails(product, variant),
+      delta,
+      stock: variant.stock,
+      reason,
+    },
+    { session },
+  );
 }
 export async function connect() {
   await client.connect();

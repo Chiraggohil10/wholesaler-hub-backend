@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeProduct } from "./product-options.js";
 const short = z.string().trim().min(1).max(120);
 const paragraph = z.string().trim().max(2400);
 const url = z
@@ -17,8 +18,12 @@ export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
 export const count = z.number().int().min(0).max(1000000);
 const variant = z.object({
   id,
-  size: short,
-  colour: short,
+  size: z.string().trim().max(120).optional(),
+  colour: z.string().trim().max(120).optional(),
+  options: z
+    .array(z.object({ fieldId: id, value: short }))
+    .max(10)
+    .optional(),
   price: z
     .number()
     .min(0.01)
@@ -36,26 +41,63 @@ export const schemas = {
       sku: short,
       categoryId: id,
       description: paragraph,
-      fabric: short,
+      fabric: z.string().trim().max(120),
+      optionFields: z
+        .array(z.object({ id, label: short }))
+        .max(10)
+        .optional(),
+      specifications: z
+        .array(z.object({ label: short, value: paragraph.min(1) }))
+        .max(40)
+        .optional(),
       images: z.array(image).min(1).max(8),
       video: url,
       active: z.boolean(),
       variants: z.array(variant).min(1).max(300),
     })
     .superRefine((p, ctx) => {
+      const add = (message) => ctx.addIssue({ code: "custom", message });
+      const fields = p.optionFields;
+      if (fields) {
+        if (
+          new Set(fields.map((f) => f.id)).size !== fields.length ||
+          new Set(fields.map((f) => f.label.toLowerCase())).size !==
+            fields.length
+        )
+          add("Option field names and identifiers must be unique.");
+        for (const v of p.variants) {
+          const options = v.options;
+          if (
+            !options ||
+            options.length !== fields.length ||
+            new Set(options.map((o) => o.fieldId)).size !== fields.length ||
+            fields.some((f) => !options.some((o) => o.fieldId === f.id))
+          )
+            add("Every variant must have a value for every option field.");
+        }
+      } else if (
+        p.variants.some((v) => !v.size || !v.colour || v.options !== undefined)
+      ) {
+        add(
+          "Legacy variants require size and colour. For custom variants, provide option fields.",
+        );
+      }
+      const normalized = normalizeProduct(p);
+      const keys = normalized.variants.map((v) =>
+        JSON.stringify(v.options.map((o) => o.value.toLowerCase())),
+      );
       if (
         new Set(p.variants.map((v) => v.id)).size !== p.variants.length ||
-        new Set(
-          p.variants.map((v) =>
-            JSON.stringify([v.size.toLowerCase(), v.colour.toLowerCase()]),
-          ),
-        ).size !== p.variants.length
+        new Set(keys).size !== keys.length
       )
-        ctx.addIssue({
-          code: "custom",
-          message: "Each size and colour combination must be unique.",
-        });
-    }),
+        add("Each variant combination must be unique.");
+      const specs = p.specifications ?? [];
+      if (
+        new Set(specs.map((f) => f.label.toLowerCase())).size !== specs.length
+      )
+        add("Product information field names must be unique.");
+    })
+    .transform(normalizeProduct),
   categories: z.object({ name: short }),
   branches: z.object({
     name: short,

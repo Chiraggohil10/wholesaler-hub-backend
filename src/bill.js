@@ -1,6 +1,7 @@
 import PDFDocument from "pdfkit";
 import { fileURLToPath } from "node:url";
 import { get, fail } from "./store.js";
+import { optionDetails, billOptions } from "./product-options.js";
 export const money = (paise) => String(Number((paise / 100).toFixed(2)));
 export async function quote(input, customer, session) {
   const site = await get("settings", "site", session),
@@ -26,6 +27,7 @@ export async function quote(input, customer, session) {
       name: p.name,
       size: v.size,
       colour: v.colour,
+      optionDetails: optionDetails(p, v),
       rate,
       total: rate * row.qty,
     });
@@ -87,23 +89,22 @@ function parts(q) {
       "◆ " + q.name.toUpperCase(),
       "◆ " + q.stamp,
     ],
-    items: q.lines.map(
-      (l, i) =>
+    items: q.lines.map((l, i) => {
+      const options = billOptions(l);
+      return (
         i +
         1 +
         ". " +
         l.name.toUpperCase() +
-        " (" +
-        l.size.toUpperCase() +
-        "-" +
-        l.colour.toUpperCase() +
-        ") " +
+        (options ? " (" + options.toUpperCase() + ")" : "") +
+        " " +
         l.qty +
         "x" +
         money(l.rate) +
         "=" +
-        money(l.total),
-    ),
+        money(l.total)
+      );
+    }),
     summary: [
       "◆ BILL TOTAL: ₹" + money(q.total),
       "OLD BAL: ₹" + money(q.balance),
