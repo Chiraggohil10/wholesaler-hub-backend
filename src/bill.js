@@ -32,6 +32,16 @@ export async function quote(input, customer, session) {
   }
   const total = lines.reduce((n, l) => n + l.total, 0),
     balance = customer?.balance || 0;
+  if (
+    input.expected &&
+    (input.expected.total !== total ||
+      input.expected.balance !== balance ||
+      input.expected.whatsapp !== branch.whatsapp)
+  )
+    fail(
+      409,
+      "The bill or branch details changed. Review the updated amounts and try again.",
+    );
   const time = new Date().toISOString();
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-GB", {

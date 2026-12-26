@@ -98,6 +98,13 @@ export const schemas = {
 export const checkout = z.object({
   name: short,
   branchId: id,
+  expected: z
+    .object({
+      total: z.number().int().nonnegative(),
+      balance: z.number().int().nonnegative(),
+      whatsapp: z.string().regex(/^[1-9]\d{7,14}$/),
+    })
+    .optional(),
   items: z
     .array(
       z.object({

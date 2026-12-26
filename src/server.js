@@ -76,6 +76,14 @@ app.use(
     message: { error: "Please wait before trying again." },
   }),
 );
+app.use("/api/checkout", (req, res, next) => {
+  if (req.headers.authorization && !req.customer)
+    fail(
+      401,
+      "Your session has expired. Sign in again or continue as a guest.",
+    );
+  next();
+});
 app.post("/api/checkout/quote", async (req, res) =>
   res.json(await quote(checkout.parse(req.body), req.customer)),
 );
@@ -94,22 +102,20 @@ app.post("/api/checkout/whatsapp", async (req, res) => {
     .findOne({ id: key }, { projection });
   if (!order) {
     const q = await quote(input, req.customer);
-    order = await db
-      .collection("orders")
-      .findOneAndUpdate(
-        { id: key },
-        {
-          $setOnInsert: {
-            id: key,
-            owner,
-            fingerprint,
-            status: "Requested",
-            time: new Date(),
-            bill: q,
-          },
+    order = await db.collection("orders").findOneAndUpdate(
+      { id: key },
+      {
+        $setOnInsert: {
+          id: key,
+          owner,
+          fingerprint,
+          status: "Requested",
+          time: new Date(),
+          bill: q,
         },
-        { upsert: true, returnDocument: "after", projection },
-      );
+      },
+      { upsert: true, returnDocument: "after", projection },
+    );
   }
   if (order.owner !== owner || order.fingerprint !== fingerprint)
     fail(409, "Start a new order request.");
@@ -358,13 +364,11 @@ app.use((req, res) => res.status(404).json({ error: "Route not found." }));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err instanceof z.ZodError)
-    return res
-      .status(400)
-      .json({
-        error: err.issues
-          .map((i) => i.path.join(".") + " " + i.message)
-          .join(" · "),
-      });
+    return res.status(400).json({
+      error: err.issues
+        .map((i) => i.path.join(".") + " " + i.message)
+        .join(" · "),
+    });
   const status =
     err.code === 11000
       ? 409
@@ -372,16 +376,14 @@ app.use((err, req, res, next) => {
         ? 400
         : err.status || 500;
   if (status >= 500) console.error(err.message);
-  res
-    .status(status)
-    .json({
-      error:
-        status >= 500
-          ? "Unable to complete the request."
-          : err.code === 11000
-            ? "This record already exists."
-            : err.message,
-    });
+  res.status(status).json({
+    error:
+      status >= 500
+        ? "Unable to complete the request."
+        : err.code === 11000
+          ? "This record already exists."
+          : err.message,
+  });
 });
 const server = app.listen(Number(process.env.PORT || 4000), () =>
   console.log("Wholesale API listening on " + server.address().port),
