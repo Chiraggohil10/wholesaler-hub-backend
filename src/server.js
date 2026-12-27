@@ -1,11 +1,11 @@
 import express from "express";
 import helmet from "helmet";
 import multer from "multer";
-import sharp from "sharp";
+import { uploadDir, saveImage, validateImages } from "./storageService.js";
 import { rateLimit } from "express-rate-limit";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, access } from "node:fs/promises";
-import { resolve, basename } from "node:path";
+
+import { resolve } from "node:path";
 import { z } from "zod";
 import {
   connect,
@@ -24,12 +24,17 @@ import { admin, authRoutes, identity } from "./auth.js";
 import { schemas, checkout, id, count } from "./validation.js";
 import { quote, pdf, whatsapp, priceList } from "./bill.js";
 import { canTransition, stockDirection } from "./order-status.js";
+import {
+  canSeePrices,
+  cartEnabled,
+  publicProduct,
+  publicBill,
+} from "./site-policy.js";
 import { normalizeProduct } from "./product-options.js";
 
 if ((process.env.ADMIN_PASSWORD || "").length < 12)
   throw Error("Set ADMIN_PASSWORD to at least 12 characters.");
-const uploadDir = resolve(process.env.UPLOAD_DIR || "uploads");
-await mkdir(uploadDir, { recursive: true });
+
 await connect();
 const app = express();
 app.disable("x-powered-by");
@@ -68,8 +73,15 @@ app.get("/api/catalog", async (req, res) => {
     list("branches"),
     db.collection("products").find({ active: true }, { projection }).toArray(),
   ]);
-  const visibleCategories = categories.filter((c) => c.active !== false);
+  const visibleCategories = categories.filter(
+    (c) =>
+      c.active !== false &&
+      (!c.parentId ||
+        categories.some((p) => p.id === c.parentId && p.active !== false)),
+  );
+  res.set("Cache-Control", "private, no-store");
   res.json({
+    pricesVisible: canSeePrices(settings, req.customer),
     settings: {
       ...settings,
       sections: settings.sections
@@ -79,7 +91,9 @@ app.get("/api/catalog", async (req, res) => {
           cards: (s.cards || [])
             .filter((c) => c.enabled !== false)
             .map((c) =>
-              s.showPrices === false ? (({ price, ...rest }) => rest)(c) : c,
+              s.showPrices === false || !canSeePrices(settings, req.customer)
+                ? (({ price, ...rest }) => rest)(c)
+                : c,
             ),
         })),
       links: settings.links.filter((l) => l.enabled !== false),
@@ -87,8 +101,13 @@ app.get("/api/catalog", async (req, res) => {
     categories: visibleCategories,
     branches,
     products: products
-      .filter((p) => visibleCategories.some((c) => c.id === p.categoryId))
-      .map(normalizeProduct),
+      .filter(
+        (p) =>
+          visibleCategories.some((c) => c.id === p.categoryId) &&
+          (!p.subcategoryId ||
+            visibleCategories.some((c) => c.id === p.subcategoryId)),
+      )
+      .map((p) => publicProduct(normalizeProduct(p), settings, req.customer)),
   });
 });
 app.get(
@@ -100,7 +119,10 @@ app.get(
       list("products"),
       list("categories"),
     ]);
-    if (site.presentation?.showPriceList === false)
+    if (
+      site.presentation?.showPriceList === false ||
+      !canSeePrices(site, req.customer)
+    )
       fail(404, "Price list is unavailable.");
     priceList(
       site,
@@ -122,18 +144,30 @@ app.use(
     message: { error: "Please wait before trying again." },
   }),
 );
-app.use("/api/checkout", (req, res, next) => {
+app.use("/api/checkout", async (req, res, next) => {
   if (!req.customer) fail(401, "Sign in before placing an order.");
+  if (req.customer.approval === "Blocked")
+    fail(403, "Your account is not approved.");
+  if (!cartEnabled(await get("settings", "site")))
+    fail(409, "Online ordering is disabled.");
   next();
 });
 app.post("/api/checkout/quote", async (req, res) =>
-  res.json(await quote(checkout.parse(req.body), req.customer)),
+  res.json(
+    publicBill(
+      await quote(checkout.parse(req.body), req.customer),
+      await get("settings", "site"),
+    ),
+  ),
 );
 app.post("/api/checkout/pdf", async (req, res) => {
   const site = await get("settings", "site");
   if (site.presentation?.showBillPdf === false)
     fail(404, "Bill PDF is unavailable.");
-  pdf(await quote(checkout.parse(req.body), req.customer), res);
+  pdf(
+    publicBill(await quote(checkout.parse(req.body), req.customer), site),
+    res,
+  );
 });
 app.post(
   ["/api/checkout/whatsapp", "/api/checkout/order"],
@@ -154,6 +188,7 @@ app.post(
       .findOne({ id: key }, { projection });
     if (!order) {
       const q = await quote(input, req.customer);
+      q.orderNumber = "ORD-" + key.slice(0, 12).toUpperCase();
       order = await db.collection("orders").findOneAndUpdate(
         { id: key },
         {
@@ -166,6 +201,8 @@ app.post(
               email: req.customer.email,
               phone: req.customer.phone || "",
               company: req.customer.company || "",
+              city: req.customer.city || "",
+              state: req.customer.state || "",
             },
             fingerprint,
             status: "Requested",
@@ -179,9 +216,10 @@ app.post(
     }
     if (order.owner !== owner || order.fingerprint !== fingerprint)
       fail(409, "Start a new order request.");
-    const message = whatsapp(order.bill);
+    const message = whatsapp(publicBill(order.bill, site));
     res.json({
       id: order.id,
+      orderNumber: order.bill.orderNumber,
       status: order.status,
       message,
       url:
@@ -195,14 +233,17 @@ app.post(
   },
 );
 app.get("/api/me/orders", async (req, res) => {
+  const site = await get("settings", "site");
   if (!req.customer) fail(401, "Please sign in.");
   res.json(
-    await db
-      .collection("orders")
-      .find({ owner: req.customer.id }, { projection })
-      .sort({ time: -1 })
-      .limit(200)
-      .toArray(),
+    (
+      await db
+        .collection("orders")
+        .find({ owner: req.customer.id }, { projection })
+        .sort({ time: -1 })
+        .limit(200)
+        .toArray()
+    ).map((o) => ({ ...o, bill: publicBill(o.bill, site) })),
   );
 });
 app.get("/api/me/orders/:id/pdf", async (req, res) => {
@@ -214,7 +255,7 @@ app.get("/api/me/orders/:id/pdf", async (req, res) => {
     .collection("orders")
     .findOne({ id: req.params.id, owner: req.customer.id }, { projection });
   if (!order) fail(404, "Order not found.");
-  pdf(order.bill, res);
+  pdf(publicBill(order.bill, site), res);
 });
 app.get("/api/me/orders/:id/whatsapp", async (req, res) => {
   if (!req.customer) fail(401, "Please sign in.");
@@ -227,7 +268,9 @@ app.get("/api/me/orders/:id/whatsapp", async (req, res) => {
       "https://wa.me/" +
       order.bill.branch.whatsapp +
       "?text=" +
-      encodeURIComponent(whatsapp(order.bill)),
+      encodeURIComponent(
+        whatsapp(publicBill(order.bill, await get("settings", "site"))),
+      ),
   });
 });
 app.use("/api/admin", admin);
@@ -269,6 +312,9 @@ app.get("/api/admin/state", async (req, res) => {
             email: 1,
             phone: 1,
             company: 1,
+            city: 1,
+            state: 1,
+            approval: 1,
             balance: 1,
           },
         },
@@ -292,36 +338,8 @@ const upload = multer({
 });
 app.post("/api/admin/upload", upload.single("image"), async (req, res) => {
   if (!req.file) fail(400, "Choose an image.");
-  const file = randomUUID() + ".webp";
-  try {
-    await sharp(req.file.buffer, { limitInputPixels: 32000000 })
-      .rotate()
-      .resize({
-        width: 1600,
-        height: 1600,
-        fit: "inside",
-        withoutEnlargement: true,
-      })
-      .webp({ quality: 82 })
-      .toFile(resolve(uploadDir, file));
-  } catch {
-    fail(400, "Choose a supported image up to 8 MB and 32 megapixels.");
-  }
-  res.status(201).json({ url: "/media/" + file });
+  res.status(201).json({ url: await saveImage(req.file.buffer) });
 });
-async function validateImages(paths) {
-  for (const path of paths) {
-    try {
-      await access(resolve(uploadDir, basename(path)));
-    } catch {
-      try {
-        await access(resolve("media", basename(path)));
-      } catch {
-        fail(400, "Upload the image before saving.");
-      }
-    }
-  }
-}
 app.put("/api/admin/records/:kind/:id", async (req, res) => {
   const { kind } = req.params,
     recordId = id.parse(req.params.id);
@@ -332,11 +350,23 @@ app.put("/api/admin/records/:kind/:id", async (req, res) => {
   if (kind === "products") await validateImages(value.images);
   if (kind === "categories" && value.image) await validateImages([value.image]);
   if (kind === "settings")
-    await validateImages([value.heroImage, value.logo].filter(Boolean));
+    await validateImages(
+      [
+        value.heroImage,
+        value.logo,
+        value.favicon,
+        ...(value.heroSlides || []).map((x) => x.image),
+      ].filter(Boolean),
+    );
   const result = await transaction(async (session) => {
     if (kind === "products") {
       if (!(await get("categories", value.categoryId, session)))
         fail(400, "Choose an existing category.");
+      if (value.subcategoryId) {
+        const sub = await get("categories", value.subcategoryId, session);
+        if (sub?.parentId !== value.categoryId)
+          fail(400, "Choose a sub-category of the selected category.");
+      }
       const existing = await get(kind, recordId, session);
       for (const v of value.variants) {
         const old = existing?.variants.find((x) => x.id === v.id);
@@ -351,6 +381,11 @@ app.put("/api/admin/records/:kind/:id", async (req, res) => {
         )
       )
         fail(409, "Set stock to zero before removing a variant.");
+    }
+    if (kind === "categories" && value.parentId) {
+      const parent = await get("categories", value.parentId, session);
+      if (!parent || parent.parentId || parent.id === recordId)
+        fail(400, "Choose a top-level parent category.");
     }
     return put(kind, recordId, value, expected, session);
   });
@@ -452,6 +487,14 @@ app.put("/api/admin/orders/:id", async (req, res) => {
     );
   });
   res.sendStatus(204);
+});
+app.put("/api/admin/customers/:id/approval", async (req, res) => {
+  const approval = z.enum(["Approved", "Blocked"]).parse(req.body.approval);
+  const result = await db
+    .collection("customers")
+    .updateOne({ id: id.parse(req.params.id) }, { $set: { approval } });
+  if (!result.matchedCount) fail(404, "Customer not found.");
+  res.json({ ok: true });
 });
 app.put("/api/admin/customers/:id/balance", async (req, res) => {
   const balance = z

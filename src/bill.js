@@ -1,11 +1,14 @@
 import PDFDocument from "pdfkit";
 import { fileURLToPath } from "node:url";
 import { get, fail } from "./store.js";
+import { unitRate, minOrderPaise, validQuantity } from "./pricing.js";
 import { optionDetails, billOptions } from "./product-options.js";
 export const money = (paise) => String(Number((paise / 100).toFixed(2)));
 export async function quote(input, customer, session) {
   const site = await get("settings", "site", session),
     branch = await get("branches", input.branchId, session);
+  if (branch && site.presentation?.defaultWhatsAppNumber)
+    branch.whatsapp = site.presentation.defaultWhatsAppNumber;
   if (!branch) fail(400, "Please choose an available branch.");
   const grouped = new Map();
   for (const row of input.items) {
@@ -17,10 +20,18 @@ export async function quote(input, customer, session) {
     const p = await get("products", row.productId, session),
       v = p?.variants.find((v) => v.id === row.variantId);
     const category = p ? await get("categories", p.categoryId, session) : null;
+    const sub = p?.subcategoryId
+      ? await get("categories", p.subcategoryId, session)
+      : null;
+    const parent = category?.parentId
+      ? await get("categories", category.parentId, session)
+      : null;
     if (
       !p?.active ||
       category?.active === false ||
       !category ||
+      (p?.subcategoryId && (!sub || sub.active === false)) ||
+      (category?.parentId && (!parent || parent.active === false)) ||
       !v ||
       v.stock < row.qty
     )
@@ -28,14 +39,13 @@ export async function quote(input, customer, session) {
         409,
         "Stock changed for " + (p?.name || "a product") + ". Update your bag.",
       );
-    const minimum = p.minimumQuantity || 1,
-      step = p.quantityStep || 1;
-    if (row.qty < minimum || (row.qty - minimum) % step !== 0)
+    if (!validQuantity(p, row.qty))
       fail(400, "Quantity does not match the minimum or pack size.");
-    const rate = Math.round(v.price * 100);
+    const rate = unitRate(v, row.qty);
     lines.push({
       ...row,
       name: p.name,
+      sku: p.sku,
       size: v.size,
       colour: v.colour,
       optionDetails: optionDetails(p, v),
@@ -45,10 +55,13 @@ export async function quote(input, customer, session) {
   }
   const total = lines.reduce((n, l) => n + l.total, 0),
     balance = customer?.balance || 0;
+  if (total < minOrderPaise(site)) fail(400, "Minimum order value is not met.");
   if (
     input.expected &&
-    (input.expected.total !== total ||
-      input.expected.balance !== balance ||
+    ((site.presentation?.showPrices !== false &&
+      input.expected.total !== total) ||
+      (site.presentation?.showPrices !== false &&
+        input.expected.balance !== balance) ||
       input.expected.whatsapp !== branch.whatsapp)
   )
     fail(
@@ -83,7 +96,14 @@ export async function quote(input, customer, session) {
     parts.dayPeriod.toUpperCase();
   return {
     business: site.name,
+    showPrices: site.presentation?.showPrices !== false,
+    company: customer?.company || "",
+    phone: customer?.phone || "",
+    city: customer?.city || "",
+    state: customer?.state || "",
     name: customer?.name || input.name,
+    note: input.note || "",
+    purchaseRef: input.purchaseRef || "",
     branch: { id: branch.id, name: branch.name, whatsapp: branch.whatsapp },
     lines,
     total,
@@ -99,6 +119,12 @@ function parts(q) {
       "◆ " + q.business.toUpperCase(),
       "◆ " + q.name.toUpperCase(),
       "◆ " + q.stamp,
+      ...(q.orderNumber ? ["ORDER: " + q.orderNumber] : []),
+      ...[
+        q.company,
+        q.phone,
+        [q.city, q.state].filter(Boolean).join(", "),
+      ].filter(Boolean),
     ],
     items: q.lines.map((l, i) => {
       const options = billOptions(l);
@@ -106,27 +132,43 @@ function parts(q) {
         i +
         1 +
         ". " +
+        (q.orderNumber && l.sku ? l.sku + " · " : "") +
         l.name.toUpperCase() +
         (options ? " (" + options.toUpperCase() + ")" : "") +
         " " +
         l.qty +
-        "x" +
-        money(l.rate) +
-        "=" +
-        money(l.total)
+        (q.showPrices === false
+          ? " pcs"
+          : "x" + money(l.rate) + "=" + money(l.total))
       );
     }),
-    summary: [
-      "◆ BILL TOTAL: ₹" + money(q.total),
-      "OLD BAL: ₹" + money(q.balance),
-      "NET PAYABLE: ₹" + money(q.payable),
+    notes: [
+      ...(q.purchaseRef ? ["PO REF: " + q.purchaseRef] : []),
+      ...(q.note ? ["NOTE: " + q.note] : []),
     ],
+    summary:
+      q.showPrices === false
+        ? ["Rates to be confirmed by the branch."]
+        : [
+            "◆ BILL TOTAL: ₹" + money(q.total),
+            "OLD BAL: ₹" + money(q.balance),
+            "NET PAYABLE: ₹" + money(q.payable),
+          ],
     end: "◆ ORDER CONFIRM",
   };
 }
 export function whatsapp(q) {
   const p = parts(q);
-  return [...p.header, "", ...p.items, "", ...p.summary, "", p.end].join("\n");
+  return [
+    ...p.header,
+    "",
+    ...p.items,
+    ...(p.notes.length ? ["", ...p.notes] : []),
+    "",
+    ...p.summary,
+    "",
+    p.end,
+  ].join("\n");
 }
 const fontDir = fileURLToPath(new URL("../fonts/", import.meta.url));
 function runs(text) {
@@ -213,6 +255,7 @@ export function pdf(q, res) {
     line(t);
     y += 3;
   });
+  p.notes.forEach((t) => line(t));
   room(81);
   rule();
   p.summary.forEach((t) => line(t));
@@ -228,8 +271,14 @@ export function priceList(site, products, categories, res) {
     "Content-Disposition": 'attachment; filename="wholesale-price-list.pdf"',
   });
   doc.pipe(res);
-  doc.fontSize(23).fillColor("#7a1f2e").text(site.name);
-  doc.fontSize(15).fillColor("#0d4d5c").text("Wholesale price list");
+  doc
+    .fontSize(23)
+    .fillColor(site.presentation?.primary || "#183c48")
+    .text(site.name);
+  doc
+    .fontSize(15)
+    .fillColor(site.presentation?.secondary || "#183c48")
+    .text("Wholesale price list");
   doc
     .fontSize(10)
     .fillColor("#555")
@@ -241,7 +290,7 @@ export function priceList(site, products, categories, res) {
     if (doc.y > 680) doc.addPage();
     doc
       .fontSize(13)
-      .fillColor("#7a1f2e")
+      .fillColor(site.presentation?.primary || "#183c48")
       .text(product.name + "  •  " + product.sku);
     doc
       .fontSize(10)
@@ -259,7 +308,17 @@ export function priceList(site, products, categories, res) {
             "INR " +
             v.price +
             "  |  " +
-            (v.stock ? "In stock" : "Out of stock"),
+            (site.presentation?.showStockStatus === false
+              ? ""
+              : v.stock
+                ? "In stock"
+                : "Out of stock") +
+            ((v.tiers || []).length
+              ? "  |  " +
+                v.tiers
+                  .map((t) => t.minQty + "+ pcs: INR " + t.price)
+                  .join(", ")
+              : ""),
         );
     }
     doc.moveDown(0.5);

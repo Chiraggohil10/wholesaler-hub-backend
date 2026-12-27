@@ -16,6 +16,17 @@ export const settings = localizedSeed(
       showBillPdf: true,
       orderMode: "whatsapp",
       defaultLanguage: "gu",
+      minimumOrderValue: 0,
+      showQuickOrder: true,
+      showStockQuantity: true,
+      showPrices: true,
+      showPricesOnlyAfterLogin: false,
+      showStockStatus: true,
+      enableCartAndCheckout: true,
+      enableMeeshoFlipkartLinks: true,
+      secondary: "#294952",
+      background: "#FFFFFF",
+      defaultWhatsAppNumber: "",
     },
     catalogueLabel: "Catalogue",
     studioLabel: "Our studio",
@@ -170,6 +181,10 @@ export const products = definitions
       colour,
       price: price + (j > 1 ? 10 : 0),
       stock: 20 + j * 2,
+      tiers: [
+        { minQty: 6, price: price + (j > 1 ? 10 : 0) - 5 },
+        { minQty: 12, price: price + (j > 1 ? 10 : 0) - 10 },
+      ],
     })),
   }))
   .map(localizedSeed);

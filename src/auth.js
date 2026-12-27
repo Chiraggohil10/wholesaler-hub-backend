@@ -4,6 +4,7 @@ import {
   scrypt as callback,
   timingSafeEqual,
   randomUUID,
+  createHmac,
 } from "node:crypto";
 import { promisify } from "node:util";
 import { rateLimit } from "express-rate-limit";
@@ -29,10 +30,47 @@ export const safeCustomer = (c) =>
     email: c.email,
     phone: c.phone || "",
     company: c.company || "",
+    city: c.city || "",
+    state: c.state || "",
+    approval: c.approval || "Approved",
     balance: c.balance,
   };
+const jwtKey = () => process.env.JWT_SECRET || process.env.ADMIN_PASSWORD;
+const encode = (value) =>
+  Buffer.from(JSON.stringify(value)).toString("base64url");
+function signature(payload) {
+  return createHmac("sha256", jwtKey()).update(payload).digest("base64url");
+}
+function tokenIsValid(token) {
+  if (/^[a-f0-9]{64}$/.test(token)) return true;
+  const [head, payload, sig, ...extra] = token.split(".");
+  if (
+    !head ||
+    !payload ||
+    !sig ||
+    extra.length ||
+    !compare(sig, signature(head + "." + payload))
+  )
+    return false;
+  try {
+    return (
+      JSON.parse(Buffer.from(payload, "base64url")).exp > Date.now() / 1000
+    );
+  } catch {
+    return false;
+  }
+}
 async function session(role, subject) {
-  const token = randomBytes(32).toString("hex");
+  const body =
+    encode({ alg: "HS256", typ: "JWT" }) +
+    "." +
+    encode({
+      sub: subject,
+      role,
+      jti: randomUUID(),
+      exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    });
+  const token = body + "." + signature(body);
   await db.collection("sessions").insertOne({
     _id: sha(token),
     role,
@@ -43,9 +81,9 @@ async function session(role, subject) {
 }
 export async function identity(req, res, next) {
   const token = req.headers.authorization?.match(
-    /^Bearer ([a-f0-9]{64})$/,
+    /^Bearer ([A-Za-z0-9_.-]{1,2048})$/,
   )?.[1];
-  if (token) {
+  if (token && tokenIsValid(token)) {
     req.session = await db
       .collection("sessions")
       .findOne({ _id: sha(token), expires: { $gt: new Date() } });
@@ -75,11 +113,16 @@ export function authRoutes(app) {
     res.json({ token: await session("admin", "admin") });
   });
   app.post("/api/auth/register", guard, async (req, res) => {
-    const { name, email, password, phone, company } = login
+    const { name, email, password, phone, company, city, state } = login
       .extend({
         name: z.string().trim().min(1).max(120),
-        phone: z.string().trim().max(25).optional(),
-        company: z.string().trim().max(120).optional(),
+        phone: z
+          .string()
+          .trim()
+          .regex(/^\+?[0-9][0-9 ()-]{7,23}$/, "Enter a valid mobile number."),
+        company: z.string().trim().min(1).max(120),
+        city: z.string().trim().min(1).max(100),
+        state: z.string().trim().min(1).max(100),
       })
       .parse(req.body);
     const salt = randomBytes(16).toString("hex"),
@@ -89,6 +132,9 @@ export function authRoutes(app) {
         name,
         phone: phone || "",
         company: company || "",
+        city: city || "",
+        state: state || "",
+        approval: "Approved",
         balance: 0,
         hash: salt + ":" + (await digest(password, salt)),
       };

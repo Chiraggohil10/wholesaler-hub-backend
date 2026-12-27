@@ -42,6 +42,19 @@ const variant = z.object({
       (p) => Math.abs(p * 100 - Math.round(p * 100)) < 0.00001,
       "Use at most two decimal places.",
     ),
+  tiers: z
+    .array(
+      z.object({
+        minQty: z.number().int().min(2).max(10000),
+        price: z
+          .number()
+          .min(0.01)
+          .max(1000000)
+          .refine((p) => Math.abs(p * 100 - Math.round(p * 100)) < 0.00001),
+      }),
+    )
+    .max(8)
+    .optional(),
   stock: count,
 });
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
@@ -58,6 +71,25 @@ export const presentationSchema = z.object({
   showBillPdf: z.boolean(),
   orderMode: z.enum(["whatsapp", "website", "both"]),
   defaultLanguage: z.enum(["gu", "en", "hi"]),
+  minimumOrderValue: z
+    .number()
+    .min(0)
+    .max(10000000)
+    .refine((p) => Math.abs(p * 100 - Math.round(p * 100)) < 0.00001)
+    .optional(),
+  showQuickOrder: z.boolean().optional(),
+  showStockQuantity: z.boolean().optional(),
+  showPrices: z.boolean().optional(),
+  showPricesOnlyAfterLogin: z.boolean().optional(),
+  showStockStatus: z.boolean().optional(),
+  enableCartAndCheckout: z.boolean().optional(),
+  enableMeeshoFlipkartLinks: z.boolean().optional(),
+  secondary: color.optional(),
+  background: color.optional(),
+  defaultWhatsAppNumber: z
+    .string()
+    .regex(/^(?:[1-9]\d{7,14})?$/)
+    .optional(),
 });
 export const schemas = {
   products: z
@@ -66,6 +98,13 @@ export const schemas = {
       name: short,
       sku: short,
       categoryId: id,
+      subcategoryId: id.optional(),
+      mrp: z.number().positive().max(1000000).optional(),
+      marketplaceLinks: z
+        .array(z.object({ label: short, url: url.refine(Boolean) }))
+        .max(5)
+        .optional(),
+
       description: paragraph,
       fabric: z.string().trim().max(120),
       optionFields: z
@@ -110,6 +149,18 @@ export const schemas = {
           "Legacy variants require size and colour. For custom variants, provide option fields.",
         );
       }
+      for (const v of p.variants) {
+        let previousPrice = v.price,
+          previousQty = 1;
+        for (const tier of v.tiers || []) {
+          if (tier.minQty <= previousQty || tier.price > previousPrice)
+            add(
+              "Price slabs must have increasing quantities and non-increasing unit prices.",
+            );
+          previousPrice = tier.price;
+          previousQty = tier.minQty;
+        }
+      }
       const normalized = normalizeProduct(p);
       const keys = normalized.variants.map((v) =>
         JSON.stringify(v.options.map((o) => o.value.toLowerCase())),
@@ -131,6 +182,7 @@ export const schemas = {
     translations,
     active: z.boolean().optional(),
     image: z.union([image, z.literal("")]).optional(),
+    parentId: id.optional(),
   }),
   branches: z.object({
     name: short,
@@ -153,6 +205,12 @@ export const schemas = {
     translations,
     contentVersion: z.literal(2).optional(),
     logo: z.union([image, z.literal("")]),
+    favicon: z.union([image, z.literal("")]).optional(),
+    supportPhone: z.string().max(30).optional(),
+    supportEmail: z.union([z.email(), z.literal("")]).optional(),
+    address: paragraph.optional(),
+    map: url.optional(),
+
     catalogueLabel: short,
     studioLabel: short,
     branchesLabel: short,
@@ -165,6 +223,11 @@ export const schemas = {
     heroAccent: short,
     heroBody: paragraph,
     heroImage: image,
+    heroSlides: z
+      .array(z.object({ image, url: url.optional(), label: short.optional() }))
+      .max(5)
+      .optional(),
+    trustBadges: z.array(short).max(6).optional(),
     heroButton: short,
     collectionTitle: short,
     collectionIntro: paragraph,
@@ -211,6 +274,8 @@ export const schemas = {
 export const checkout = z.object({
   name: short,
   branchId: id,
+  note: z.string().trim().max(500).optional(),
+  purchaseRef: z.string().trim().max(80).optional(),
   expected: z
     .object({
       total: z.number().int().nonnegative(),
