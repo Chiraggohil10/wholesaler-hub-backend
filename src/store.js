@@ -31,7 +31,9 @@ export async function get(kind, id, session) {
     .findOne({ id }, { projection, session });
   return kind === "products" && record ? normalizeProduct(record) : record;
 }
+let transactionsSupported = true;
 export async function transaction(fn) {
+  if (!transactionsSupported) return await fn(undefined);
   const session = client.startSession();
   try {
     return await session.withTransaction(() => fn(session));
@@ -70,6 +72,8 @@ export async function logMovement(product, variant, delta, reason, session) {
 }
 export async function connect() {
   await client.connect();
+  const hello = await db.admin().command({ hello: 1 });
+  transactionsSupported = Boolean(hello.setName || hello.msg === "isdbgrid");
   for (const kind of [...kinds, "customers", "orders"])
     await db.collection(kind).createIndex({ id: 1 }, { unique: true });
   await db.collection("customers").createIndex({ email: 1 }, { unique: true });
