@@ -2,6 +2,7 @@ import { MongoClient } from "mongodb";
 import { settings, categories, branches, products } from "./seed.js";
 import { localizedSeed } from "./seed-translations.js";
 import { upgradeSettings } from "./content.js";
+import { unitRate } from "./pricing.js";
 import { normalizeProduct, optionDetails } from "./product-options.js";
 
 const client = new MongoClient(
@@ -91,6 +92,82 @@ export async function connect() {
         records.map((r) => ({ ...r, revision: 1 })),
         { session },
       );
+    }
+    // Illustrative orders are opt-in and only inserted into a newly seeded DB.
+    if (process.env.SEED_DEMO_ORDERS === "true") {
+      const owner = "demo-buyer",
+        customer = {
+          id: owner,
+          name: "Demo Retail Buyer",
+          company: "Demo Retail Shop",
+          email: "demo-buyer@example.invalid",
+          phone: "",
+          city: "Surat",
+          state: "Gujarat",
+          balance: 0,
+          approval: "Blocked",
+          hash: "disabled:disabled",
+        };
+      await db.collection("customers").insertOne(customer, { session });
+      const p = normalizeProduct(products[0]),
+        v = p.variants[0],
+        branch = branches[0],
+        time = new Date(),
+        rate = unitRate(v, 6),
+        total = rate * 6;
+      const bill = {
+        business: settings.name,
+        name: customer.name,
+        company: customer.company,
+        city: customer.city,
+        state: customer.state,
+        branch: { id: branch.id, name: branch.name, whatsapp: branch.whatsapp },
+        orderNumber: "ORD-DEMO-1001",
+        lines: [
+          {
+            productId: p.id,
+            variantId: v.id,
+            sku: p.sku,
+            name: p.name,
+            size: v.size,
+            colour: v.colour,
+            optionDetails: optionDetails(normalizeProduct(p), v),
+            qty: 6,
+            rate,
+            total,
+          },
+        ],
+        total,
+        balance: 0,
+        payable: total,
+        showPrices: true,
+        time: time.toISOString(),
+        stamp: time.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+        note: "Illustrative order for the demo only",
+        purchaseRef: "DEMO",
+      };
+      await db
+        .collection("orders")
+        .insertOne(
+          {
+            id: "demo-order-1001",
+            owner,
+            channel: "website",
+            customer: {
+              name: customer.name,
+              email: customer.email,
+              company: customer.company,
+              city: customer.city,
+              state: customer.state,
+            },
+            status: "Requested",
+            statusHistory: [{ status: "Requested", time }],
+            time,
+            bill,
+            demo: true,
+          },
+          { session },
+        );
     }
     await db.collection("setup").insertOne({ _id: "initial" }, { session });
   });
